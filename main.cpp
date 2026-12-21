@@ -54,6 +54,7 @@
 #include <optional>
 #include <cstdint>
 #include <algorithm>
+#include "fonts.h"
 
 const float PI = 3.14159265358979323846f;
 
@@ -800,16 +801,9 @@ int main()
     window.setFramerateLimit(60);
 
     sf::Font fontBold, fontRegular;
-    bool boldOk = fontBold.openFromFile("Poppins-Bold.ttf")
-               || fontBold.openFromFile("arialbd.ttf")
-               || fontBold.openFromFile("C:/Windows/Fonts/arialbd.ttf")
-               || fontBold.openFromFile("arial.ttf")
-               || fontBold.openFromFile("C:/Windows/Fonts/arial.ttf");
-    bool regOk = fontRegular.openFromFile("Poppins-Regular.ttf")
-              || fontRegular.openFromFile("arial.ttf")
-              || fontRegular.openFromFile("C:/Windows/Fonts/arial.ttf");
-    if (!regOk) fontRegular = fontBold;
-    if (!boldOk) fontBold = fontRegular;
+    if (!fontBold.openFromMemory(poppinsBold, sizeof(poppinsBold)) ||
+    !fontRegular.openFromMemory(poppinsRegular, sizeof(poppinsRegular)))
+    return 1;
 
     std::vector<Contestant> contestants = {
         {"Alice",   Palette::slice(0)},
