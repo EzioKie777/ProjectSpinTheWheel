@@ -2,6 +2,9 @@
 
 A desktop spin-the-wheel app built with C++17 and SFML 3.
 
+The app opens in fullscreen mode and scales its interface to fit the display
+while preserving the wheel's circular shape.
+
 ## Runtime folder layout
 
 The executable looks for fonts in its current folder. On Windows, keep the
@@ -69,5 +72,6 @@ Do not mix 32-bit and 64-bit binaries.
 ## Controls
 
 Use `+ Add Contestant` to add a name, `x` to remove one, and `Clear All` to
-empty the list. Click `SPIN THE WHEEL` or press Space to spin. Press Esc to
-dismiss the winner dialog.
+empty the list. Click `SPIN THE WHEEL` or press Space to spin. Use `Remove
+Winner` in the winner dialog to remove the selected contestant. Click `EXIT` to
+close the app, or press Esc to dismiss the winner dialog.

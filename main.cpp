@@ -55,6 +55,9 @@
 #include <cstdint>
 #include <algorithm>
 #include "fonts.h"
+#include "logos.h"
+#include "background.h"
+#include "cutouts.h"
 
 const float PI = 3.14159265358979323846f;
 
@@ -63,6 +66,23 @@ const unsigned WINDOW_H = 760;
 
 const sf::Vector2f WHEEL_CENTER(380.f, 390.f);
 const float WHEEL_RADIUS = 300.f;
+
+// Spin animation
+const float SPIN_POP    = 1.07f;  // wheel size while spinning (1.0 = normal)
+const float BEAT_SIZE   = 0.03f;  // how strong each heartbeat is
+const float BEAT_GAP    = 0.10f;  // shortest time between beats, in seconds
+const float BEAT_FADE   = 14.f;   // how fast a beat settles (bigger = snappier)
+
+// Share of the screen height reserved for the logo strip at the bottom.
+const float LOGO_STRIP = 0.12f;
+
+sf::FloatRect exitButtonRect(sf::Vector2u screenSize)
+{
+    const float scale = std::min((float)screenSize.x / WINDOW_W,
+                                 (float)screenSize.y / WINDOW_H);
+    return sf::FloatRect(sf::Vector2f(20.f * scale, 20.f * scale),
+                         sf::Vector2f(88.f * scale, 38.f * scale));
+}
 
 // Shared with the winner pop-up card AND its (screen-space) close-button
 // hit test, so the two always agree on where the card actually is.
@@ -84,17 +104,17 @@ namespace Palette
 {
     const sf::Color bgTop(255, 255, 255);
     const sf::Color bgBottom(238, 238, 245);
-    const sf::Color panel(255, 255, 255, 250);
-    const sf::Color panelBorder(220, 220, 230, 220);
+    const sf::Color panel(22, 22, 28, 250);
+    const sf::Color panelBorder(70, 70, 85, 220);
     const sf::Color accent(124, 58, 237);       // deeper violet, reads well on white
     const sf::Color accentSoft(124, 58, 237, 60);
     const sf::Color gold(217, 119, 6);          // darkened amber, reads well on white
-    const sf::Color textMain(30, 30, 40);
+    const sf::Color textMain(245, 245, 250);
     const sf::Color textDim(110, 110, 125);
     const sf::Color danger(220, 38, 38);
     const sf::Color success(22, 163, 74);
-    const sf::Color disabledGray(210, 210, 218);
-    const sf::Color disabledText(150, 150, 160);
+    const sf::Color disabledGray(70, 70, 82);
+    const sf::Color disabledText(140, 140, 152);
 
     // The winner pop-up card stays dark for contrast against the white
     // background, so it needs its own light text colors.
@@ -103,18 +123,18 @@ namespace Palette
     const sf::Color cardGold(250, 204, 21);
 
     const sf::Color slices[] = {
-        sf::Color(244, 63, 94),   // rose
-        sf::Color(59, 130, 246),  // blue
-        sf::Color(16, 185, 129),  // emerald
-        sf::Color(245, 158, 11),  // amber
-        sf::Color(139, 92, 246),  // violet
-        sf::Color(249, 115, 22),  // orange
-        sf::Color(6, 182, 212),   // cyan
-        sf::Color(236, 72, 153),  // pink
-        sf::Color(132, 204, 22),  // lime
-        sf::Color(99, 102, 241),  // indigo
-        sf::Color(234, 88, 12),   // burnt orange
-        sf::Color(20, 184, 166)   // teal
+        sf::Color(23, 37, 84),   // navy
+        sf::Color(250, 189, 47),   // warm yellow
+        sf::Color(37, 83, 212),   // royal blue
+        sf::Color(242, 95, 92),   // coral
+        sf::Color(13, 128, 138),   // teal
+        sf::Color(245, 140, 50),   // tangerine
+        sf::Color(49, 62, 140),   // indigo
+        sf::Color(232, 168, 20),   // gold
+        sf::Color(30, 112, 190),   // ocean blue
+        sf::Color(214, 69, 96),   // rose
+        sf::Color(18, 100, 112),   // deep teal
+        sf::Color(224, 108, 48)   // burnt orange
     };
     sf::Color slice(size_t i) { return slices[i % (sizeof(slices) / sizeof(slices[0]))]; }
 }
@@ -202,14 +222,69 @@ sf::ConvexShape makeRoundedRect(sf::Vector2f pos, sf::Vector2f size, float radiu
     return shape;
 }
 
-void drawGradientBackground(sf::RenderWindow& window)
+// Stretches the picture to cover the whole screen without distorting it
+// (any excess is cropped evenly from the sides or the top and bottom).
+void drawBackgroundImage(sf::RenderWindow& window, const sf::Texture& tex)
 {
-    sf::VertexArray quad(sf::PrimitiveType::TriangleStrip, 4);
-    quad[0] = sf::Vertex{ sf::Vector2f(0.f, 0.f), Palette::bgTop };
-    quad[1] = sf::Vertex{ sf::Vector2f((float)WINDOW_W, 0.f), Palette::bgTop };
-    quad[2] = sf::Vertex{ sf::Vector2f(0.f, (float)WINDOW_H), Palette::bgBottom };
-    quad[3] = sf::Vertex{ sf::Vector2f((float)WINDOW_W, (float)WINDOW_H), Palette::bgBottom };
-    window.draw(quad);
+    const sf::Vector2f screen = window.getView().getSize();
+    const float s = std::max(screen.x / tex.getSize().x, screen.y / tex.getSize().y);
+    sf::Sprite sprite(tex);
+    sprite.setScale(sf::Vector2f(s, s));
+    sprite.setPosition(sf::Vector2f((screen.x - tex.getSize().x * s) / 2.f,
+                                    (screen.y - tex.getSize().y * s) / 2.f));
+    window.draw(sprite);
+}
+
+// Corner watermark settings.
+const float WATERMARK_HEIGHT = 0.10f;  // fraction of screen height
+const std::uint8_t WATERMARK_ALPHA = 80; // 0 = invisible, 255 = solid
+
+// Draws a small, faded photo tucked into one corner of the screen.
+void drawCorner(sf::RenderWindow& window, const sf::Texture& tex,
+                bool rightSide, bool bottomSide)
+{
+    const sf::Vector2f screen = window.getView().getSize();
+    const float s = screen.y * WATERMARK_HEIGHT / tex.getSize().y;
+    const float w = tex.getSize().x * s;
+    const float h = tex.getSize().y * s;
+    const float margin = screen.y * 0.01f;
+
+    sf::Sprite sprite(tex);
+    sprite.setScale(sf::Vector2f(s, s));
+    sprite.setPosition(sf::Vector2f(rightSide  ? screen.x - w - margin : margin,
+                                    bottomSide ? screen.y - h          : margin));
+    sprite.setColor(sf::Color(255, 255, 255, WATERMARK_ALPHA));
+    window.draw(sprite);
+}
+
+// Draws the logos in one centered row inside the bottom strip (screen space).
+void drawLogos(sf::RenderWindow& window, const std::vector<sf::Texture>& logos)
+{
+    const sf::Vector2f screen = window.getView().getSize();
+    const float stripH = screen.y * LOGO_STRIP;
+    const float logoH  = stripH * 0.96f;
+    const float gap    = screen.x * 0.022f;
+
+    float totalW = 0.f;
+    for (const auto& tex : logos)
+        totalW += logoH * tex.getSize().x / tex.getSize().y;
+
+    // shrink everything together if the row is wider than the screen
+    const float available = screen.x * 0.95f - gap * (logos.size() - 1);
+    const float fit = std::min(1.f, available / totalW);
+
+    float x = (screen.x - (totalW * fit + gap * (logos.size() - 1))) / 2.f;
+    const float centerY = screen.y - stripH / 2.f;
+
+    for (const auto& tex : logos)
+    {
+        const float s = logoH * fit / tex.getSize().y;
+        sf::Sprite sprite(tex);
+        sprite.setScale(sf::Vector2f(s, s));
+        sprite.setPosition(sf::Vector2f(x, centerY - logoH * fit / 2.f));
+        window.draw(sprite);
+        x += tex.getSize().x * s + gap;
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -220,13 +295,13 @@ void drawGlowRings(sf::RenderWindow& window, float pulse)
     for (int i = 5; i >= 1; --i)
     {
         float r = WHEEL_RADIUS + 10.f + i * 9.f + pulse * 4.f;
-        sf::CircleShape ring(r);
+        sf::CircleShape ring(r, 180);
         ring.setOrigin(sf::Vector2f(r, r));
         ring.setPosition(WHEEL_CENTER);
         ring.setFillColor(sf::Color::Transparent);
         ring.setOutlineThickness(2.f);
         std::uint8_t alpha = (std::uint8_t)(30 - i * 4);
-        ring.setOutlineColor(withAlpha(Palette::accent, alpha));
+        ring.setOutlineColor(withAlpha(sf::Color::White, (std::uint8_t)(alpha * 3)));
         window.draw(ring);
     }
 }
@@ -236,7 +311,7 @@ void drawWheel(sf::RenderWindow& window, const std::vector<Contestant>& contesta
                int highlightIndex, float highlightPulse)
 {
     // drop shadow
-    sf::CircleShape shadow(WHEEL_RADIUS + 6.f);
+    sf::CircleShape shadow(WHEEL_RADIUS + 6.f, 180);
     shadow.setOrigin(sf::Vector2f(WHEEL_RADIUS + 6.f, WHEEL_RADIUS + 6.f));
     shadow.setPosition(WHEEL_CENTER + sf::Vector2f(0.f, 10.f));
     shadow.setFillColor(sf::Color(0, 0, 0, 90));
@@ -244,12 +319,12 @@ void drawWheel(sf::RenderWindow& window, const std::vector<Contestant>& contesta
 
     if (contestants.empty())
     {
-        sf::CircleShape empty(WHEEL_RADIUS);
+        sf::CircleShape empty(WHEEL_RADIUS, 180);
         empty.setOrigin(sf::Vector2f(WHEEL_RADIUS, WHEEL_RADIUS));
         empty.setPosition(WHEEL_CENTER);
         empty.setFillColor(sf::Color(240, 240, 245));
         empty.setOutlineThickness(4.f);
-        empty.setOutlineColor(Palette::accent);
+        empty.setOutlineColor(sf::Color::White);
         window.draw(empty);
 
         sf::Text msg(fontRegular, "Add contestants to get started", 20);
@@ -284,7 +359,7 @@ void drawWheel(sf::RenderWindow& window, const std::vector<Contestant>& contesta
         sf::Color base = contestants[i].color;
         wedge.setFillColor(base);
         wedge.setOutlineThickness(2.f);
-        wedge.setOutlineColor(sf::Color(20, 20, 28));
+        wedge.setOutlineColor(sf::Color::White);
         window.draw(wedge);
 
         // subtle inner highlight sliver near the outer rim for a glossy feel
@@ -390,21 +465,21 @@ void drawWheel(sf::RenderWindow& window, const std::vector<Contestant>& contesta
     {
         float a = i * segAngle;
         sf::Vertex line[2];
-        line[0] = sf::Vertex{ WHEEL_CENTER, sf::Color(20, 20, 28, 160) };
-        line[1] = sf::Vertex{ pointOnCircle(WHEEL_CENTER, a, wheelRotation, WHEEL_RADIUS), sf::Color(20, 20, 28, 60) };
+        line[0] = sf::Vertex{ WHEEL_CENTER, sf::Color(255, 255, 255, 230) };
+        line[1] = sf::Vertex{ pointOnCircle(WHEEL_CENTER, a, wheelRotation, WHEEL_RADIUS), sf::Color(255, 255, 255, 230) };
         window.draw(line, 2, sf::PrimitiveType::Lines);
     }
 
     // Outer rim (double ring for a "casino wheel" look)
-    sf::CircleShape rimOuter(WHEEL_RADIUS + 4.f);
+    sf::CircleShape rimOuter(WHEEL_RADIUS + 4.f, 180);
     rimOuter.setOrigin(sf::Vector2f(WHEEL_RADIUS + 4.f, WHEEL_RADIUS + 4.f));
     rimOuter.setPosition(WHEEL_CENTER);
     rimOuter.setFillColor(sf::Color::Transparent);
     rimOuter.setOutlineThickness(6.f);
-    rimOuter.setOutlineColor(Palette::gold);
+    rimOuter.setOutlineColor(sf::Color::White);
     window.draw(rimOuter);
 
-    sf::CircleShape rimInner(WHEEL_RADIUS - 2.f);
+    sf::CircleShape rimInner(WHEEL_RADIUS - 2.f, 180);
     rimInner.setOrigin(sf::Vector2f(WHEEL_RADIUS - 2.f, WHEEL_RADIUS - 2.f));
     rimInner.setPosition(WHEEL_CENTER);
     rimInner.setFillColor(sf::Color::Transparent);
@@ -413,13 +488,13 @@ void drawWheel(sf::RenderWindow& window, const std::vector<Contestant>& contesta
     window.draw(rimInner);
 
     // Hub (layered circles for a subtle 3D feel)
-    sf::CircleShape hubOuter(28.f);
+    sf::CircleShape hubOuter(28.f, 180);
     hubOuter.setOrigin(sf::Vector2f(28.f, 28.f));
     hubOuter.setPosition(WHEEL_CENTER);
-    hubOuter.setFillColor(Palette::gold);
+    hubOuter.setFillColor(sf::Color::White);
     window.draw(hubOuter);
 
-    sf::CircleShape hubInner(19.f);
+    sf::CircleShape hubInner(19.f, 180);
     hubInner.setOrigin(sf::Vector2f(19.f, 19.f));
     hubInner.setPosition(WHEEL_CENTER);
     hubInner.setFillColor(sf::Color(28, 28, 40));
@@ -446,17 +521,17 @@ void drawPointer(sf::RenderWindow& window)
     tri.setPoint(0, tip);
     tri.setPoint(1, sf::Vector2f(tip.x - 20.f, tip.y - 40.f));
     tri.setPoint(2, sf::Vector2f(tip.x + 20.f, tip.y - 40.f));
-    tri.setFillColor(Palette::gold);
+    tri.setFillColor(sf::Color(22, 22, 28));
     tri.setOutlineThickness(2.f);
-    tri.setOutlineColor(sf::Color(120, 90, 10));
+    tri.setOutlineColor(sf::Color::White);
     window.draw(tri);
 
     sf::CircleShape knob(9.f);
     knob.setOrigin(sf::Vector2f(9.f, 9.f));
     knob.setPosition(sf::Vector2f(tip.x, tip.y - 40.f));
-    knob.setFillColor(sf::Color(255, 240, 200));
+    knob.setFillColor(sf::Color::White);
     knob.setOutlineThickness(2.f);
-    knob.setOutlineColor(sf::Color(120, 90, 10));
+    knob.setOutlineColor(sf::Color(22, 22, 28));
     window.draw(knob);
 }
 
@@ -525,6 +600,18 @@ sf::FloatRect popupCloseButtonRect()
         sf::Vector2f(30.f, 30.f));
 }
 
+float popupAnimationScale(float animT)
+{
+    return easeOutBack(std::min(1.f, animT / 0.55f));
+}
+
+sf::FloatRect popupRemoveButtonRect(float scale)
+{
+    return sf::FloatRect(
+        sf::Vector2f(WINDOW_W / 2.f - 110.f * scale, WINDOW_H / 2.f + 100.f * scale),
+        sf::Vector2f(220.f * scale, 42.f * scale));
+}
+
 // animT goes from 0 (just landed) to 1 (fully settled), driven by a timer
 // in the caller. Draws a dimmed overlay + a big bouncy card announcing the
 // winner, on top of everything else (including the confetti).
@@ -534,12 +621,16 @@ void drawWinnerPopup(sf::RenderWindow& window, const sf::Font& fontBold, const s
     (void)wasRigged; // intentionally not shown anywhere in the UI
 
     float fadeT = std::min(1.f, animT / 0.5f);
-    float scale = easeOutBack(std::min(1.f, animT / 0.55f));
+    float scale = popupAnimationScale(animT);
 
-    // dim the whole scene behind the card
-    sf::RectangleShape overlay(sf::Vector2f((float)WINDOW_W, (float)WINDOW_H));
+    // Dim the entire display, including any space outside the scaled app view.
+    const sf::View appView = window.getView();
+    const sf::View screenView = window.getDefaultView();
+    window.setView(screenView);
+    sf::RectangleShape overlay(screenView.getSize());
     overlay.setFillColor(sf::Color(8, 8, 16, (std::uint8_t)(170 * fadeT)));
     window.draw(overlay);
+    window.setView(appView);
 
     sf::Transform transform;
     transform.translate(sf::Vector2f(WINDOW_W / 2.f, WINDOW_H / 2.f));
@@ -591,7 +682,22 @@ void drawWinnerPopup(sf::RenderWindow& window, const sf::Font& fontBold, const s
     }
     centeredText(winnerName, fontBold, nameSize, Palette::cardText, -8.f, true);
 
-    centeredText("Spin again whenever you're ready", fontRegular, 15, Palette::cardTextDim, 110.f, false);
+    centeredText("Spin again whenever you're ready", fontRegular, 15, Palette::cardTextDim, 72.f, false);
+
+    sf::FloatRect removeRect(sf::Vector2f(-110.f, 100.f), sf::Vector2f(220.f, 42.f));
+    bool removeHovered = popupRemoveButtonRect(scale).contains(mousePos);
+    sf::ConvexShape removeButton = makeRoundedRect(removeRect.position, removeRect.size, 10.f);
+    removeButton.setFillColor(removeHovered ? lighten(Palette::danger, 0.12f) : Palette::danger);
+    window.draw(removeButton, states);
+
+    sf::Text removeLabel(fontBold, "Remove", 16);
+    removeLabel.setStyle(sf::Text::Bold);
+    removeLabel.setFillColor(sf::Color::White);
+    sf::FloatRect removeLabelBounds = removeLabel.getLocalBounds();
+    removeLabel.setOrigin(sf::Vector2f(removeLabelBounds.position.x + removeLabelBounds.size.x / 2.f,
+                                       removeLabelBounds.position.y + removeLabelBounds.size.y / 2.f));
+    removeLabel.setPosition(removeRect.position + removeRect.size / 2.f);
+    window.draw(removeLabel, states);
 
     // little round "x" close button, top-right of the card, in screen space
     // (matches popupCloseButtonRect(), used for the click test)
@@ -677,9 +783,10 @@ void drawButton(sf::RenderWindow& window, const sf::Font& font, const sf::FloatR
     }
     else if (filled)
     {
-        shape.setFillColor(hovered ? lighten(color, 0.12f) : color);
+        const bool white = (color == sf::Color::White);
+        shape.setFillColor(!hovered ? color : white ? darken(color, 0.15f) : lighten(color, 0.12f));
         shape.setOutlineThickness(0.f);
-        textColor = sf::Color::White;
+        textColor = white ? sf::Color(22, 22, 28) : sf::Color::White;
     }
     else
     {
@@ -796,14 +903,64 @@ int main()
     sf::ContextSettings settings;
     settings.antiAliasingLevel = 8;
 
-    sf::RenderWindow window(sf::VideoMode(sf::Vector2u(WINDOW_W, WINDOW_H)),
-                             "Spin The Wheel", sf::Style::Default, sf::State::Windowed, settings);
+    const sf::VideoMode desktopMode = sf::VideoMode::getDesktopMode();
+    sf::RenderWindow window(desktopMode, "Spin The Wheel",
+                             sf::Style::Default, sf::State::Fullscreen, settings);
+
+    sf::View appView(sf::FloatRect(sf::Vector2f(0.f, 0.f),
+                                   sf::Vector2f((float)WINDOW_W, (float)WINDOW_H)));
+    const float designAspect = (float)WINDOW_W / (float)WINDOW_H;
+    // the app is fitted into the area ABOVE the logo strip
+    const float screenAspect = (float)desktopMode.size.x / (desktopMode.size.y * (1.f - LOGO_STRIP));
+    sf::FloatRect viewport(sf::Vector2f(0.f, 0.f), sf::Vector2f(1.f, 1.f));
+    if (screenAspect > designAspect)
+    {
+        viewport.size.x = designAspect / screenAspect;
+        viewport.position.x = (1.f - viewport.size.x) / 2.f;
+    }
+    else
+    {
+        viewport.size.y = screenAspect / designAspect;
+        viewport.position.y = (1.f - viewport.size.y) / 2.f;
+    }
+    viewport.position.y *= 1.f - LOGO_STRIP;
+    viewport.size.y     *= 1.f - LOGO_STRIP;
+    appView.setViewport(viewport);
+    window.setView(appView);
     window.setFramerateLimit(60);
 
     sf::Font fontBold, fontRegular;
     if (!fontBold.openFromMemory(poppinsBold, sizeof(poppinsBold)) ||
     !fontRegular.openFromMemory(poppinsRegular, sizeof(poppinsRegular)))
     return 1;
+
+    sf::Texture background;
+    if (!background.loadFromMemory(bgImage, sizeof(bgImage)))
+        return 1;
+    background.setSmooth(true);
+
+    sf::Texture leftPhoto, starPhoto, topPhoto;
+    if (!leftPhoto.loadFromMemory(cutLeft, sizeof(cutLeft)) ||
+        !starPhoto.loadFromMemory(cutStar, sizeof(cutStar)) ||
+        !topPhoto.loadFromMemory(cutTop, sizeof(cutTop)))
+        return 1;
+    leftPhoto.setSmooth(true);
+    starPhoto.setSmooth(true);
+    topPhoto.setSmooth(true);
+
+    // Logos, left to right. Reorder these lines to reorder the logos.
+    std::vector<sf::Texture> logos(5);
+    if (!logos[0].loadFromMemory(logoBuklod, sizeof(logoBuklod)) ||
+        !logos[1].loadFromMemory(logoBinhi,  sizeof(logoBinhi))  ||
+        !logos[2].loadFromMemory(logoCfo,    sizeof(logoCfo))    ||
+        !logos[3].loadFromMemory(logoKadiwa, sizeof(logoKadiwa)) ||
+        !logos[4].loadFromMemory(logoPnk,    sizeof(logoPnk)))
+        return 1;
+    for (auto& tex : logos)
+    {
+        tex.setSmooth(true);
+        (void)tex.generateMipmap(); // cleaner edges when scaled down
+    }
 
     std::vector<Contestant> contestants = {
         {"Alice",   Palette::slice(0)},
@@ -815,6 +972,11 @@ int main()
     };
 
     AppState  state = AppState::IDLE;
+    float popScale = 1.f;     // current wheel size
+    float popVelocity = 0.f;  // gives the pop a little bounce
+    float beat = 0.f;         // strength of the current beat, 0 to 1
+    float beatCooldown = 0.f;
+    int lastPointed = -1;     // contestant under the arrow on the last frame
     InputMode inputMode = InputMode::NONE;
     std::string inputBuffer;
 
@@ -879,6 +1041,9 @@ int main()
         clockTime += dt;
 
         sf::Vector2f mousePos = window.mapPixelToCoords(sf::Mouse::getPosition(window));
+        const sf::Vector2i mousePixel = sf::Mouse::getPosition(window);
+        const sf::FloatRect exitRect = exitButtonRect(window.getSize());
+        const unsigned exitFontSize = (unsigned)(14.f * exitRect.size.y / 38.f);
 
         // Compute this frame's clickable layout up front so event handling
         // and drawing always agree on exactly where each button is.
@@ -955,8 +1120,26 @@ int main()
                 if (mb->button == sf::Mouse::Button::Left)
                 {
                     sf::Vector2f click = window.mapPixelToCoords(mb->position);
+                    sf::Vector2f screenClick((float)mb->position.x, (float)mb->position.y);
 
-                    if (state == AppState::RESULT && popupCloseButtonRect().contains(click))
+                    if (exitRect.contains(screenClick))
+                    {
+                        window.close();
+                    }
+                    else if (state == AppState::RESULT
+                             && winnerIndex >= 0 && winnerIndex < (int)contestants.size()
+                             && popupRemoveButtonRect(popupAnimationScale(resultTimer)).contains(click))
+                    {
+                        contestants.erase(contestants.begin() + winnerIndex);
+                        winnerIndex = -1;
+                        pendingRigTarget = -1;
+                        wasRigged = false;
+                        state = AppState::IDLE;
+                        resultTimer = 0.f;
+                        confettiSpawned = false;
+                        particles.clear();
+                    }
+                    else if (state == AppState::RESULT && popupCloseButtonRect().contains(click))
                     {
                         state = AppState::IDLE;
                     }
@@ -1044,7 +1227,46 @@ int main()
         }
 
         // ---- Draw ----
-        drawGradientBackground(window);
+        window.clear(Palette::bgBottom);
+        window.setView(window.getDefaultView());
+        drawBackgroundImage(window, background);
+        drawLogos(window, logos);
+        drawCorner(window, topPhoto,  false, true);  // bottom left
+        drawCorner(window, leftPhoto, true,  false); // top right
+        drawCorner(window, starPhoto, true,  true);  // bottom right
+        window.setView(appView);
+
+        // ---- Wheel pop-up and heartbeat ----
+        const bool spinning = (state == AppState::SPINNING);
+        const float step = std::min(dt, 1.f / 30.f); // stay stable after a lag spike
+        popVelocity += ((spinning ? SPIN_POP : 1.f) - popScale) * 140.f * step;
+        popVelocity *= std::exp(-11.f * step);
+        popScale += popVelocity * step;
+
+        // beat whenever the arrow moves onto another contestant
+        beat *= std::exp(-BEAT_FADE * step);
+        beatCooldown -= step;
+        if (spinning && !contestants.empty())
+        {
+            const int pointed = (int)winningIndexForRotation(wheelRotation, contestants.size());
+            if (lastPointed >= 0 && pointed != lastPointed && beatCooldown <= 0.f)
+            {
+                beat = 1.f;
+                beatCooldown = BEAT_GAP;
+            }
+            lastPointed = pointed;
+        }
+        else
+        {
+            lastPointed = -1;
+        }
+        const float wheelScale = popScale + BEAT_SIZE * beat;
+
+        // a zoomed view centred on the wheel, so only the wheel parts grow
+        sf::View wheelView = appView;
+        wheelView.setCenter(WHEEL_CENTER + (appView.getCenter() - WHEEL_CENTER) / wheelScale);
+        wheelView.setSize(appView.getSize() / wheelScale);
+        window.setView(wheelView);
 
         float pulse = (std::sin(clockTime * 3.5f) + 1.f) / 2.f;
         drawGlowRings(window, pulse);
@@ -1052,25 +1274,9 @@ int main()
         int highlight = (state == AppState::RESULT) ? winnerIndex : -1;
         drawWheel(window, contestants, wheelRotation, fontBold, fontRegular, highlight, pulse);
         drawPointer(window);
+        window.setView(appView); // everything else stays normal size
 
         updateAndDrawConfetti(window, particles, dt);
-
-        // ---- Title ----
-        {
-            sf::Text title(fontBold, "SPIN THE WHEEL", 34);
-            title.setFillColor(Palette::textMain);
-            title.setStyle(sf::Text::Bold);
-            sf::FloatRect b = title.getLocalBounds();
-            title.setOrigin(sf::Vector2f(b.position.x + b.size.x / 2.f, 0.f));
-            title.setPosition(sf::Vector2f(WHEEL_CENTER.x, 18.f));
-            window.draw(title);
-
-            sf::RectangleShape underline(sf::Vector2f(90.f, 4.f));
-            underline.setFillColor(Palette::gold);
-            underline.setOrigin(sf::Vector2f(45.f, 0.f));
-            underline.setPosition(sf::Vector2f(WHEEL_CENTER.x, 60.f));
-            window.draw(underline);
-        }
 
         // ---- Side panel ----
         sf::ConvexShape panelShadow = makeRoundedRect(sf::Vector2f(PANEL_X + 4.f, PANEL_Y + 6.f),
@@ -1089,39 +1295,39 @@ int main()
             bool disabled = (state == AppState::SPINNING) || contestants.empty();
             std::string label = (state == AppState::SPINNING) ? "SPINNING..." : "SPIN THE WHEEL";
             bool hovered = ui.spinBtn.contains(mousePos);
-            drawButton(window, fontBold, ui.spinBtn, label, Palette::success, hovered, disabled, true, 17);
+            drawButton(window, fontBold, ui.spinBtn, label, sf::Color::White, hovered, disabled, true, 17);
         }
 
         // Add-contestant button OR the inline text box + confirm/cancel
         if (ui.addModeActive)
         {
             sf::ConvexShape box = makeRoundedRect(ui.inputBox.position, ui.inputBox.size, 8.f);
-            box.setFillColor(sf::Color(245, 245, 250));
+            box.setFillColor(sf::Color(40, 40, 50));
             box.setOutlineThickness(1.5f);
-            box.setOutlineColor(Palette::accent);
+            box.setOutlineColor(sf::Color::White);
             window.draw(box);
 
             std::string shown = inputBuffer.empty() ? "Type a name..." : (inputBuffer + "_");
             sf::Text t(fontRegular, shown, 14);
-            t.setFillColor(inputBuffer.empty() ? Palette::textDim : Palette::textMain);
+            t.setFillColor(inputBuffer.empty() ? sf::Color(165, 165, 180) : Palette::textMain);
             sf::FloatRect b = t.getLocalBounds();
             t.setOrigin(sf::Vector2f(b.position.x, b.position.y + b.size.y / 2.f));
             t.setPosition(sf::Vector2f(ui.inputBox.position.x + 10.f, ui.inputBox.position.y + ui.inputBox.size.y / 2.f));
             window.draw(t);
 
-            drawIconButton(window, fontBold, ui.confirmBtn, "OK", Palette::success, ui.confirmBtn.contains(mousePos));
-            drawIconButton(window, fontBold, ui.cancelBtn, "x", Palette::danger, ui.cancelBtn.contains(mousePos));
+            drawIconButton(window, fontBold, ui.confirmBtn, "OK", sf::Color::White, ui.confirmBtn.contains(mousePos));
+            drawIconButton(window, fontBold, ui.cancelBtn, "x", sf::Color::White, ui.cancelBtn.contains(mousePos));
         }
         else
         {
-            drawButton(window, fontBold, ui.addBtn, "+ Add Contestant", Palette::accent,
+            drawButton(window, fontBold, ui.addBtn, "+ Add Contestant", sf::Color::White,
                        ui.addBtn.contains(mousePos), false, true, 15);
         }
 
         // "CONTESTANTS" header, just above the list
         {
             sf::Text header(fontBold, "CONTESTANTS", 14);
-            header.setFillColor(Palette::accent);
+            header.setFillColor(sf::Color::White);
             header.setStyle(sf::Text::Bold);
             header.setPosition(sf::Vector2f(PANEL_X + 18.f, ui.listStartY - 22.f));
             window.draw(header);
@@ -1146,14 +1352,14 @@ int main()
             t.setPosition(sf::Vector2f(row.position.x + 16.f, row.position.y + row.size.y / 2.f));
             window.draw(t);
 
-            drawIconButton(window, fontBold, ui.deleteBtns[i], "x", Palette::danger,
+            drawIconButton(window, fontBold, ui.deleteBtns[i], "x", sf::Color::White,
                            ui.deleteBtns[i].contains(mousePos));
         }
 
         if (contestants.empty())
         {
             sf::Text t(fontRegular, "No contestants yet.", 13);
-            t.setFillColor(Palette::textDim);
+            t.setFillColor(sf::Color(165, 165, 180));
             t.setPosition(sf::Vector2f(PANEL_X + 18.f, ui.listStartY));
             window.draw(t);
         }
@@ -1161,7 +1367,7 @@ int main()
         // Clear-all button, right after the list
         if (ui.hasClearBtn)
         {
-            drawButton(window, fontBold, ui.clearBtn, "Clear All", Palette::danger,
+            drawButton(window, fontBold, ui.clearBtn, "Clear All", sf::Color::White,
                        ui.clearBtn.contains(mousePos), state == AppState::SPINNING, false, 14);
         }
 
@@ -1170,6 +1376,12 @@ int main()
         {
             drawWinnerPopup(window, fontBold, fontRegular, contestants[winnerIndex].name, wasRigged, resultTimer, mousePos);
         }
+
+        window.setView(window.getDefaultView());
+        drawButton(window, fontBold, exitRect, "EXIT", Palette::danger,
+                   exitRect.contains(sf::Vector2f((float)mousePixel.x, (float)mousePixel.y)),
+                   false, true, exitFontSize);
+        window.setView(appView);
 
         window.display();
     }
